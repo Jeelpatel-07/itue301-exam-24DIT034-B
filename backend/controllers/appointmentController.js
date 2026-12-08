@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import Appointment from '../models/Appointment.js';
 import Doctor from '../models/Doctor.js';
+import appointmentEvents, {
+  APPOINTMENT_BOOKED_EVENT,
+} from '../events/appointmentEvents.js';
 
 const ALLOWED_TRANSITIONS = {
   booked: 'checked-in',
@@ -59,6 +62,13 @@ export const bookAppointment = async (req, res, next) => {
       visitType,
       status: 'booked',
       fee,
+    });
+
+    appointmentEvents.emit(APPOINTMENT_BOOKED_EVENT, {
+      appointmentNo: appointment.appointmentNo,
+      doctorName: doctor.name,
+      date: String(date).trim(),
+      timeSlot,
     });
 
     return res.status(201).json({

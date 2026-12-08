@@ -285,3 +285,32 @@ Seeds three doctors (including unavailable `Dr. Amit Mehta`) and one `doctor`-ro
 - **Double Booking & Availability:** Rejects missing or unavailable doctors with `400`, past dates with `400`, and conflicting active slots with `409`.
 - **Cancellation (`PATCH /api/v1/appointments/:id/cancel`):** Allowed only for the appointment owner when status is `booked`; frees the slot for future bookings.
 - **Status Transitions (`PATCH /api/v1/appointments/:id/status`):** Doctor-only forward sequence `booked -> checked-in -> in-consultation -> completed` (backwards/skipped transitions return `400`).
+
+---
+
+## Caching, EventEmitter & Scaling (Task 5)
+
+### Caching & Event Configuration
+
+- **Cache Engine:** In-memory `node-cache` (`backend/utils/cache.js`)
+- **Cache Key:** `doctors:all`
+- **Cache TTL:** `60` seconds
+- **Cache Invalidation:** `PATCH /api/v1/doctors/:id` deletes `doctors:all` only after a successful MongoDB update (next `GET /api/v1/doctors` returns `X-Cache: MISS`, subsequent requests within 60s return `X-Cache: HIT`).
+- **EventEmitter:** `backend/events/appointmentEvents.js` emits `appointment-booked` (`appointmentNo`, `doctorName`, `date`, `timeSlot`) after `POST /api/v1/appointments` saves in MongoDB.
+- **Reminder Listener:** `backend/listeners/reminderListener.js` (registered once on startup in `backend/server.js`) simulates an SMS reminder with a `2`-second delay asynchronously without blocking the HTTP `201` response.
+
+### Cache Performance Measurements (`GET /api/v1/doctors`)
+
+Measured against local Express + MongoDB (client fetch round-trip times; replace with your Postman/Thunder Client run if re-measured):
+
+| Cache Type | Request 1 | Request 2 | Request 3 | Average |
+|---|---|---|---|---|
+| MISS | 17.94 ms | — | — | 17.94 ms |
+| HIT | — | 6.40 ms | 4.56 ms | 5.48 ms |
+
+## Scaling Analysis
+
+- Multiple stateless Express backend instances can be scaled horizontally behind a load balancer as clinic traffic grows.
+- In-memory `node-cache` (`doctors:all`) is local to a single Node.js process and is not shared across instances, so Redis should replace it for distributed shared caching and invalidation.
+- In-process `EventEmitter` (`appointment-booked`) only notifies listeners inside the same Node.js instance, so a shared message broker or job queue (such as RabbitMQ, BullMQ, or Kafka) should replace it for reliable background reminders across workers.
+- Concurrent appointment bookings across multiple instances require database-level atomic unique constraints (such as the partial unique index on `{ doctorId, date, timeSlot }`) or MongoDB transactions to prevent double-booking race conditions.

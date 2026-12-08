@@ -1,12 +1,28 @@
 import mongoose from 'mongoose';
 import Doctor from '../models/Doctor.js';
+import cache, {
+  CACHE_TTL_SECONDS,
+  DOCTORS_CACHE_KEY,
+} from '../utils/cache.js';
 
 export const getDoctors = async (req, res, next) => {
   try {
+    const cachedDoctors = cache.get(DOCTORS_CACHE_KEY);
+    if (cachedDoctors !== undefined) {
+      res.set('X-Cache', 'HIT');
+      return res.status(200).json({
+        success: true,
+        doctors: cachedDoctors,
+      });
+    }
+
     const doctors = await Doctor.find(
       {},
       'name specialization consultationFee isAvailable'
     ).lean();
+
+    cache.set(DOCTORS_CACHE_KEY, doctors, CACHE_TTL_SECONDS);
+    res.set('X-Cache', 'MISS');
 
     return res.status(200).json({
       success: true,
@@ -50,6 +66,8 @@ export const updateDoctorAvailability = async (req, res, next) => {
         message: 'Doctor not found',
       });
     }
+
+    cache.del(DOCTORS_CACHE_KEY);
 
     return res.status(200).json({
       success: true,

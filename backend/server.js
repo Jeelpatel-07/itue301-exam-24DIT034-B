@@ -7,8 +7,11 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import authRoutes from './routes/authRoutes.js';
 import doctorRoutes from './routes/doctorRoutes.js';
 import appointmentRoutes from './routes/appointmentRoutes.js';
+import { registerReminderListener } from './listeners/reminderListener.js';
 
 dotenv.config();
+
+registerReminderListener();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
