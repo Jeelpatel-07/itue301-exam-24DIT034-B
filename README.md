@@ -177,3 +177,111 @@ npm run build
   "message": "MediSlot API is running"
 }
 ```
+
+---
+
+## Performance Evidence (Task 2 — Lazy Loading)
+
+`DoctorPanel` is code-split using `React.lazy()` and wrapped in `<Suspense fallback="Loading doctor tools...">` on `/doctor`.
+
+### Bundle-Size Comparison
+
+| Build | Main JS Bundle Size |
+|---|---|
+| Before lazy loading | Not recorded |
+| After lazy loading | 182.84 kB (gzip: 59.20 kB) |
+
+- **Separate lazy chunk observed:** `dist/assets/DoctorPanel-CdXyzLOc.js` — `0.64 kB` (`gzip: 0.37 kB`).
+
+### Required Verification Screenshots
+
+1. **Build output screenshot:** `npm run build` terminal output showing `DoctorPanel` emitted as a separate JavaScript chunk.
+2. **Network tab screenshot:** Browser DevTools **Network** tab with **Slow 3G** throttling enabled, showing the `DoctorPanel` JS chunk downloading only when `/doctor` is opened.
+
+---
+
+## REST API & Authentication (Task 3)
+
+### API Endpoints (`/api/v1`)
+
+| # | Method | Endpoint | Access |
+|---|---|---|---|
+| 1 | `POST` | `/api/v1/auth/register` | Public (assigns `patient`) |
+| 2 | `POST` | `/api/v1/auth/login` | Public |
+| 3 | `GET` | `/api/v1/doctors` | Public |
+| 4 | `PATCH` | `/api/v1/doctors/:id` | Doctor (`authGuard`, `authorize('doctor')`) |
+| 5 | `POST` | `/api/v1/appointments` | Patient (`authGuard`, `authorize('patient')`, `validateAppointment`) |
+| 6 | `GET` | `/api/v1/appointments/my` | Patient (`authGuard`, `authorize('patient')`) |
+| 7 | `PATCH` | `/api/v1/appointments/:id/cancel` | Appointment owner (`authGuard` + owner check) |
+| 8 | `PATCH` | `/api/v1/appointments/:id/status` | Doctor (`authGuard`, `authorize('doctor')`) |
+
+### Authentication Flow (`bcryptjs` + JWT)
+
+1. `POST /api/v1/auth/register` validates `name`, `email`, `password`, and `phone`, checks for duplicate email (`409`), hashes the password with `bcryptjs`, and creates a `patient` user (ignoring any client-supplied role).
+2. `POST /api/v1/auth/login` verifies credentials with `bcryptjs` and signs a `1h` JWT containing `{ id, role }` using `JWT_SECRET`.
+3. Protected routes verify `Authorization: Bearer <token>` in `authGuard` (`req.user = { id, role }`) and enforce role permissions with `authorize(...roles)`.
+
+### Middleware Pipeline Order (`backend/server.js`)
+
+1. `dotenv.config()` & `connectDB()`
+2. `cors(...)` & `express.json()`
+3. Global `requestLogger` (`[METHOD] [PATH] [STATUS] [RESPONSE-TIME ms]` via `res.on('finish')`)
+4. `/api/v1/health` & `/api/v1/*` route handlers (`authGuard` -> `authorize(...)` -> `validateAppointment` where applicable)
+5. `notFoundHandler` (`404`)
+6. Global `errorHandler` (`400`, `401`, `403`, `404`, `409`, `500` JSON responses without stack traces)
+
+### HTTP Status Codes Used
+
+- `200 OK` — Successful read, login, or update
+- `201 Created` — Successful registration or appointment booking
+- `400 Bad Request` — Validation errors, past dates, invalid ObjectId, or invalid status transition
+- `401 Unauthorized` — Missing, invalid, or expired JWT / invalid login credentials
+- `403 Forbidden` — Insufficient role or cancelling another user's appointment
+- `404 Not Found` — Unknown route or missing doctor/appointment record
+- `409 Conflict` — Duplicate email or unique-key conflict
+- `500 Internal Server Error` — Unexpected server errors
+
+### Richardson Maturity Model
+
+- **Level Implemented:** **Level 2**
+- The API organizes endpoints around resource URIs (`/api/v1/doctors`, `/api/v1/appointments`) using appropriate HTTP verbs (`GET`, `POST`, `PATCH`) and semantic HTTP status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`).
+- Responses return structured JSON data without hypermedia (`HATEOAS`) links, so it implements Level 2 rather than Level 3.
+
+---
+
+## MongoDB, Schemas & Business Rules (Task 4)
+
+### Local MongoDB Connection
+
+- Configure `backend/.env` with `MONGO_URI=mongodb://127.0.0.1:27017/medislot`.
+- `backend/server.js` connects via `connectDB()` (`backend/config/db.js`) before starting `app.listen(PORT)`.
+
+### Mongoose Schemas & Validation
+
+- **User (`backend/models/User.js`):** `name` (required), `email` (required, unique, lowercase), `password` (required, `select: false`), `phone` (10-digit regex `/^\d{10}$/`), `role` (`patient`, `doctor`, `admin`; default `patient`), `timestamps: true`.
+- **Doctor (`backend/models/Doctor.js`):** `name` (required), `specialization` (required), `consultationFee` (required, `min: 100`, `max: 5000`), `isAvailable` (Boolean, default `true`), `timestamps: true`.
+- **Appointment (`backend/models/Appointment.js`):** `appointmentNo` (required, unique), `patientId` (ref `User`, required), `doctorId` (ref `Doctor`, required), `date` (required Date stored at UTC midnight), `timeSlot` (enum `09:00`–`12:30`), `visitType` (`in-person` | `video`, default `in-person`), `fee` (`min: 0`), `status` (`booked`, `checked-in`, `in-consultation`, `completed`, `cancelled`; default `booked`), `timestamps: true`.
+
+### Appointment Indexes
+
+- Compound partial unique index: `{ doctorId: 1, date: 1, timeSlot: 1 }` with `partialFilterExpression` on active statuses (`booked`, `checked-in`, `in-consultation`, `completed`) so cancelled slots can be rebooked while preventing concurrent double booking.
+- Query index: `{ patientId: 1, date: -1 }` for sorting a patient's appointments newest first.
+
+### Doctor Seed Script
+
+Run from `backend/`:
+
+```bash
+npm run seed
+# or
+node seed.js
+```
+
+Seeds three doctors (including unavailable `Dr. Amit Mehta`) and one `doctor`-role user (`doctor@medislot.com`) idempotently without duplicating existing records.
+
+### Booking, Cancellation & Status Rules
+
+- **Fee Calculation (Backend):** `in-person` = `doctor.consultationFee`; `video` = `Math.round(doctor.consultationFee * 0.8)`. Client-supplied fees are ignored.
+- **Double Booking & Availability:** Rejects missing or unavailable doctors with `400`, past dates with `400`, and conflicting active slots with `409`.
+- **Cancellation (`PATCH /api/v1/appointments/:id/cancel`):** Allowed only for the appointment owner when status is `booked`; frees the slot for future bookings.
+- **Status Transitions (`PATCH /api/v1/appointments/:id/status`):** Doctor-only forward sequence `booked -> checked-in -> in-consultation -> completed` (backwards/skipped transitions return `400`).
